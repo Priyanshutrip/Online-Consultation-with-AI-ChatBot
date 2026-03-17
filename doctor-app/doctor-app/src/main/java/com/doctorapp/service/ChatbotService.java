@@ -29,6 +29,9 @@ public class ChatbotService {
     
 //    @Value("${claude.api.key}")
 //    private String claudeApiKey;
+    
+    @Value("${groq.api.key}")
+    private String groqApiKey;
 
     public ChatResponse sendMessage(Long patientId, String userMessage) {
         // Get patient
@@ -57,25 +60,40 @@ public class ChatbotService {
 
     private String callGeminiAPI(String userMessage) {
     try {
-        System.out.println("=== OLLAMA API CALL ===");
+        System.out.println("=== GROQ API CALL ===");
         System.out.println("Message: " + userMessage);
         
-        String systemPrompt = "You are a medical triage assistant. Ask clarifying questions about symptoms. " +
-            "Assess urgency. Remind users you are NOT a real doctor. Be brief.";
+        String systemPrompt = "You are a helpful medical triage assistant. " +
+            "Ask clarifying questions about symptoms. " +
+            "Assess the urgency of the condition. " +
+            "Remind users that you are NOT a real doctor and they should consult a professional. " +
+            "Be empathetic, brief, and clear. Keep response under 150 words.";
 
-        String fullPrompt = systemPrompt + "\n\nPatient: " + userMessage + "\n\nAssistant:";
-
-        // Build JSON request for Ollama
+        // Build JSON request for Groq
         JsonObject requestBody = new JsonObject();
-        requestBody.addProperty("model", "orca-mini");
-        requestBody.addProperty("prompt", fullPrompt);
-        requestBody.addProperty("stream", false);
+        requestBody.addProperty("model", "llama-3.1-8b-instant");
         requestBody.addProperty("temperature", 0.7);
+        requestBody.addProperty("max_tokens", 300);
+        
+        // Add messages array
+        com.google.gson.JsonArray messagesArray = new com.google.gson.JsonArray();
+        
+        // System message
+        JsonObject systemMsg = new JsonObject();
+        systemMsg.addProperty("role", "system");
+        systemMsg.addProperty("content", systemPrompt);
+        messagesArray.add(systemMsg);
+        
+        // User message
+        JsonObject userMsg = new JsonObject();
+        userMsg.addProperty("role", "user");
+        userMsg.addProperty("content", userMessage);
+        messagesArray.add(userMsg);
+        
+        requestBody.add("messages", messagesArray);
 
-        System.out.println("Request Body: " + requestBody.toString());
-
-        // Call Ollama API
-        String urlString = "http://localhost:11434/api/generate";
+        // Call Groq API
+        String urlString = "https://api.groq.com/openai/v1/chat/completions";
         System.out.println("Calling: " + urlString);
         
         URL url = new URL(urlString);
@@ -83,14 +101,14 @@ public class ChatbotService {
         
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/json");
+        connection.setRequestProperty("Authorization", "Bearer " + groqApiKey);
         connection.setDoOutput(true);
-        connection.setConnectTimeout(120000);  // 2 minutes timeout
-        connection.setReadTimeout(120000);
+        connection.setConnectTimeout(30000);
+        connection.setReadTimeout(30000);
 
         // Send request
-        String jsonRequest = requestBody.toString();
         try (OutputStream os = connection.getOutputStream()) {
-            byte[] input = jsonRequest.getBytes("utf-8");
+            byte[] input = requestBody.toString().getBytes("utf-8");
             os.write(input, 0, input.length);
             os.flush();
         }
@@ -110,24 +128,30 @@ public class ChatbotService {
             Gson gson = new Gson();
             JsonObject responseJson = gson.fromJson(responseBody, JsonObject.class);
             
-            String botResponse = responseJson.get("response").getAsString();
+            String botResponse = responseJson
+                .getAsJsonArray("choices")
+                .get(0).getAsJsonObject()
+                .getAsJsonObject("message")
+                .get("content")
+                .getAsString();
+            
             botResponse = botResponse.trim();
             
             System.out.println("Bot Response: " + botResponse);
             return botResponse;
         } else {
-            // Read error response
             Scanner errorScanner = new Scanner(connection.getErrorStream()).useDelimiter("\\A");
             String errorBody = errorScanner.hasNext() ? errorScanner.next() : "";
             errorScanner.close();
-            System.out.println("Error Response: " + errorBody);
+            System.out.println("Error Code: " + responseCode);
+            System.out.println("Error Body: " + errorBody);
             
             return "I'm having trouble connecting to the AI service. Please try again in a moment. " +
                    "If this is urgent, please call emergency services.";
         }
 
     } catch (Exception e) {
-        System.out.println("Exception in callGeminiAPI: ");
+        System.out.println("Exception: ");
         e.printStackTrace();
         return "I'm having trouble processing your request. Please try again later. " +
                "If this is urgent, please call emergency services.";
